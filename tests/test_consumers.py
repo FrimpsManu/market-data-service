@@ -30,8 +30,8 @@ def test_duplicate_event_is_stored_once(db):
 
 def test_price_handler_writes_db_then_cache(cache):
     handle = make_price_handler(SessionLocal, cache)
-    handle(event(value=101.0))
-    handle(event(value=101.0))  # duplicate
+    handle([event(value=101.0)])
+    handle([event(value=101.0)])  # duplicate
     s = SessionLocal()
     assert s.query(Price).count() == 1
     s.close()
@@ -40,8 +40,8 @@ def test_price_handler_writes_db_then_cache(cache):
 
 def test_cache_write_through_never_goes_backwards(cache):
     handle = make_price_handler(SessionLocal, cache)
-    handle(event(value=105.0, minutes=5))
-    handle(event(value=100.0, minutes=1))  # older event arrives late
+    handle([event(value=105.0, minutes=5)])
+    handle([event(value=100.0, minutes=1)])  # older event arrives late
     assert cache_get(cache, latest_price_key("AAPL"))["value"] == 105.0
 
 
@@ -76,8 +76,8 @@ def test_first_event_counts_even_if_raw_consumer_stored_it_first(cache):
     prices = make_price_handler(SessionLocal, cache)
     averages = make_average_handler(SessionLocal, cache, MovingAverageWindow(size=3))
     for i, v in enumerate([10, 20]):
-        prices(event(value=v, minutes=i))
-        averages(event(value=v, minutes=i))
+        prices([event(value=v, minutes=i)])
+        averages([event(value=v, minutes=i)])
     s = SessionLocal()
     stored = [a.moving_average for a in s.query(SymbolAverage).order_by(SymbolAverage.timestamp)]
     s.close()
@@ -86,9 +86,8 @@ def test_first_event_counts_even_if_raw_consumer_stored_it_first(cache):
 
 def test_average_handler_persists_and_caches(cache):
     handle = make_average_handler(SessionLocal, cache, MovingAverageWindow(size=2))
-    handle(event(value=10, minutes=0))
-    handle(event(value=20, minutes=1))
-    handle(event(value=20, minutes=1))  # replay: no second row
+    handle([event(value=10, minutes=0), event(value=20, minutes=1)])
+    handle([event(value=20, minutes=1)])  # replay: no second row
     s = SessionLocal()
     assert [a.moving_average for a in s.query(SymbolAverage).order_by(SymbolAverage.timestamp)] == [
         10,
@@ -104,7 +103,7 @@ def test_average_handler_persists_and_caches(cache):
 def test_malformed_messages_go_to_dead_letter_queue():
     handled, dlq = [], []
     stats = process_batch(
-        [msg(event()), FakeMessage(value=b"{broken", offset=7)], handled.append, dlq.append
+        [msg(event()), FakeMessage(value=b"{broken", offset=7)], handled.extend, dlq.append
     )
     assert stats == {"handled": 1, "dead_lettered": 1}
     assert dlq[0]["offset"] == 7 and dlq[0]["raw"] == "{broken"
@@ -164,3 +163,28 @@ def test_dead_letters_are_published_to_dlq_topic(cache):
     run(consumer, make_price_handler(SessionLocal, cache), PriceProducer(fake), stop, 0)
     assert fake.sent[0][0] == "market.prices.dlq"
     assert consumer.commits == 1  # poison message no longer blocks the partition
+
+
+def test_batch_is_one_transaction_and_rolls_back_together(cache):
+    handle = make_price_handler(SessionLocal, cache)
+    bad = event(minutes=1)
+    object.__setattr__(bad, "value", None)  # violates NOT NULL inside the batch
+    with pytest.raises(Exception):
+        handle([event(minutes=0), bad])
+    s = SessionLocal()
+    assert s.query(Price).count() == 0  # nothing partially committed
+    s.close()
+    assert cache_get(cache, latest_price_key("AAPL")) is None
+
+
+def test_failed_average_batch_does_not_advance_window(cache):
+    window = MovingAverageWindow(size=3)
+    handle = make_average_handler(SessionLocal, cache, window)
+    bad = event(minutes=1)
+    object.__setattr__(bad, "symbol", None)  # violates NOT NULL on insert
+    with pytest.raises(Exception):
+        handle([event(value=10, minutes=0), bad])
+    handle([event(value=10, minutes=0)])  # redelivery after the failure
+    s = SessionLocal()
+    assert [a.moving_average for a in s.query(SymbolAverage)] == [10]
+    s.close()

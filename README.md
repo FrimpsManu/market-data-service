@@ -66,7 +66,7 @@ flowchart LR
 | Concern | How it is handled |
 |---|---|
 | Ordering | Messages are keyed by symbol, so each symbol's prices stay on one partition and are read in order. The producer uses `acks="all"` with one in-flight request, so retries cannot reorder events. |
-| Delivery | At least once. Consumers run with auto-commit off and commit offsets only after the batch's database writes commit. A crash mid-batch means the batch is redelivered. |
+| Delivery | At least once. Consumers run with auto-commit off. Each poll batch is written in one transaction, and offsets are committed only after it commits. A crash mid-batch means the whole batch is redelivered; a failed batch rolls back completely. |
 | Duplicates | Each table has a unique `(symbol, timestamp)` constraint, and inserts use `ON CONFLICT DO NOTHING`. Redelivered messages are no-ops. |
 | Bad messages | Events that fail to decode or validate are published to `market.prices.dlq` with their partition and offset, so one bad message cannot block a partition. |
 | Moving-average correctness | The window is kept in memory from the event stream, not re-read from Postgres, which would race with the price consumer. Replayed and out-of-order events are ignored. After a restart, each symbol's window is rebuilt from stored prices older than the incoming event. |
@@ -117,6 +117,26 @@ All settings are environment variables, read from `.env` when present.
 | `MOVING_AVERAGE_WINDOW` | `5` | Prices per moving average |
 | `MAX_SYMBOLS_PER_POLL` | `50` | Request limit for `/prices/poll` |
 
+## Benchmarks
+
+`bench/benchmark.py` drives the same handlers the Kafka consumers call, against real PostgreSQL and Redis. Results from three runs on a 2-vCPU Intel Xeon (2.1 GHz) with PostgreSQL 16 and Redis 7 on the same host:
+
+| Measurement | Result |
+|---|---|
+| Ingest, one transaction per event | 282 to 299 events/sec |
+| Ingest, one transaction per Kafka poll batch (500 events) | 837 to 924 events/sec, about 3.1x faster |
+| Redelivered duplicates (500 of 5,500 events) | All dropped: 5,000 rows stored |
+| `GET /prices/latest`, cache miss | p50 5.2 to 5.6 ms, p99 8.5 to 9.8 ms |
+| `GET /prices/latest`, cache hit | p50 3.4 to 3.6 ms, p99 5.6 to 6.1 ms |
+| Cache hit rate, 2,000 Zipf-distributed reads over 100 symbols | 95% |
+
+Read latencies include the in-process ASGI test client, so they measure relative cost rather than network latency. To reproduce:
+
+```bash
+DATABASE_URL=postgresql://postgres@localhost/market_data REDIS_URL=redis://localhost:6379/1 \
+  python -m bench.benchmark
+```
+
 ## Development
 
 ```bash
@@ -140,6 +160,7 @@ app/
   schemas/                Request, response and event schemas
   services/               Producer, providers, cache, processing, consumer entrypoints
   tasks.py                Celery polling task
+bench/benchmark.py        Ingest and read benchmarks against real Postgres and Redis
 tests/                    Test suite
 worker.py                 Celery application
 main.py                   FastAPI application

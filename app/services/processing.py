@@ -85,6 +85,15 @@ class MovingAverageWindow:
         if rows:
             self._last_ts[symbol] = rows[0].timestamp
 
+    def snapshot(self):
+        return (
+            {k: deque(v, maxlen=self.size) for k, v in self._prices.items()},
+            dict(self._last_ts),
+        )
+
+    def restore(self, snap) -> None:
+        self._prices, self._last_ts = snap
+
     def add(self, event: PriceEvent, db: Session | None = None) -> float | None:
         """Add an event; return the new average, or None for a stale/duplicate event."""
         ts = event.timestamp.replace(tzinfo=None)

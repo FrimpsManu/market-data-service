@@ -18,18 +18,19 @@ logger = logging.getLogger(__name__)
 
 def process_batch(
     messages: Iterable,
-    handle: Callable[[PriceEvent], None],
+    handle: Callable[[list[PriceEvent]], None],
     dead_letter: Callable[[dict], None],
 ) -> dict:
-    """Decode and handle one poll batch. Returns counts for logging/metrics.
+    """Decode one poll batch and hand the valid events to `handle` in one call.
 
     Handler exceptions (e.g. the database is down) propagate, so the caller
     skips the offset commit and the batch is redelivered.
     """
     stats = {"handled": 0, "dead_lettered": 0}
+    events = []
     for msg in messages:
         try:
-            event = decode_event(msg.value)
+            events.append(decode_event(msg.value))
         except InvalidEvent as exc:
             dead_letter(
                 {
@@ -43,9 +44,9 @@ def process_batch(
                 }
             )
             stats["dead_lettered"] += 1
-            continue
-        handle(event)
-        stats["handled"] += 1
+    if events:
+        handle(events)
+        stats["handled"] = len(events)
     return stats
 
 
