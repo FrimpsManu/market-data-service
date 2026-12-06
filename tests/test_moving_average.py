@@ -1,4 +1,5 @@
-from app.utils.moving_average import calculate_moving_average 
+from app.utils.moving_average import calculate_moving_average
+
 
 def test_calculate_moving_average_basic():
     prices = [100, 101, 99, 102, 98]

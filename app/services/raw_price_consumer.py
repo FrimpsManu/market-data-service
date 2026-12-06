@@ -1,45 +1,32 @@
-import os
-import json
-from kafka import KafkaConsumer
-from app.core.database import SessionLocal
-from app.models.price import Price
+"""Consumer group `price-consumers`: persist every price event to Postgres."""
+import logging
+import threading
 
-def consume_prices():
-    kafka_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-    topic = "market.prices"
+from app.consumers.handlers import make_price_handler
+from app.consumers.runner import install_shutdown_handler, run
+from app.core.config import KAFKA_BOOTSTRAP_SERVERS, PRICE_TOPIC
+from app.core.database import Base, SessionLocal, engine
+from app.services.cache import get_redis
+from app.services.kafka_producer import get_producer
 
+logging.basicConfig(level=logging.INFO)
+
+
+def main():
+    from kafka import KafkaConsumer
+
+    Base.metadata.create_all(bind=engine)
     consumer = KafkaConsumer(
-        topic,
-        bootstrap_servers=kafka_servers,
-        auto_offset_reset='earliest',
-        enable_auto_commit=True,
-        group_id='price-consumers',
-        value_deserializer=lambda x: json.loads(x.decode('utf-8'))
+        PRICE_TOPIC,
+        bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
+        group_id="price-consumers",
+        auto_offset_reset="earliest",
+        enable_auto_commit=False,  # commit only after the DB write (at-least-once)
     )
+    stop = threading.Event()
+    install_shutdown_handler(stop)
+    run(consumer, make_price_handler(SessionLocal, get_redis()), get_producer(), stop)
 
-    print("Kafka consumer started and waiting for messages...")
-
-    db = SessionLocal()
-
-    try:
-        for message in consumer:
-            data = message.value
-            print(f"Received message: {data}")
-
-            try:
-                price = Price(
-                    symbol=data["symbol"],
-                    value=float(data["value"]),
-                    timestamp=data["timestamp"]
-                )
-                db.add(price)
-                db.commit()
-                print(f"Stored price for {data['symbol']}")
-            except Exception as e:
-                db.rollback()
-                print(f"Error processing message: {e}")
-    finally:
-        db.close()
 
 if __name__ == "__main__":
-    consume_prices()
+    main()
