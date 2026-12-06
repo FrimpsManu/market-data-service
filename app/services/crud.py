@@ -1,6 +1,9 @@
-from sqlalchemy.orm import Session
 from datetime import datetime
+
+from sqlalchemy.orm import Session
+
 from app.models.price import Price
+
 
 def save_price(db: Session, symbol: str, price: float, timestamp: datetime):
     db_price = Price(symbol=symbol, value=price, timestamp=timestamp)

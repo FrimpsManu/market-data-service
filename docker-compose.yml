@@ -63,6 +63,7 @@ services:
       POSTGRES_HOST: "postgres"
       POSTGRES_PORT: "5432"
       KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      REDIS_URL: "redis://redis:6379/1"
       ALPHA_VANTAGE_API_KEY: "${ALPHA_VANTAGE_API_KEY}"
     restart: on-failure
     depends_on:
@@ -96,11 +97,9 @@ services:
     networks:
       - default
 
-  moving_average_consumer:
+  raw_price_consumer:
     build: .
-    command: python app/services/moving_average_consumer.py
-    volumes:
-      - .:/app
+    command: python -m app.services.raw_price_consumer
     environment:
       POSTGRES_USER: "${POSTGRES_USER}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
@@ -108,9 +107,33 @@ services:
       POSTGRES_HOST: "postgres"
       POSTGRES_PORT: "5432"
       KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      REDIS_URL: "redis://redis:6379/1"
+      PYTHONPATH: "/app"
+    restart: on-failure
     depends_on:
       - kafka
       - postgres
+      - redis
+    networks:
+      - default
+
+  moving_average_consumer:
+    build: .
+    command: python -m app.services.moving_average_consumer
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB}"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_PORT: "5432"
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      REDIS_URL: "redis://redis:6379/1"
+      PYTHONPATH: "/app"
+    restart: on-failure
+    depends_on:
+      - kafka
+      - postgres
+      - redis
     networks:
       - default
 
